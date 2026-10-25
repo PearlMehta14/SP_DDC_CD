@@ -16,6 +16,238 @@ import '../utils/date_formatter.dart';
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
 
+  static String formatKarat(int? karat, int? cent) {
+    if (karat == null || cent == null) return '-';
+    return '$karat.${cent.toString().padLeft(2, '0')} KT';
+  }
+
+  static pw.Document buildReportPdf({
+    required String reportType,
+    required String selectedCategory,
+    required String selectedStockType,
+    required String selectedProduct,
+    required List<dynamic> records,
+    required Map<String, dynamic>? summary,
+    pw.MemoryImage? logoImage,
+    DateTime? generationTime,
+  }) {
+    String asciiOnly(String input) {
+      return input.replaceAll(RegExp(r'[^\x00-\x7F]'), '');
+    }
+
+    final pdf = pw.Document();
+    final reportTitle = reportType == 'STOCK' ? 'STOCK REPORT' : 'REJECTION REPORT';
+    final generatedDateTime = AppDateFormatter.formatDateTime(generationTime ?? DateTime.now());
+
+    final tableHeaders = reportType == 'STOCK'
+        ? ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'KARAT', 'PRICE/KT', 'FINAL TOTAL']
+        : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'REMAINING', 'BUYER', 'DATE'];
+
+    final tableData = records.map((r) {
+      if (reportType == 'STOCK') {
+        return [
+          asciiOnly(r['stock_category']?.toString() ?? ''),
+          asciiOnly(r['stock_type']?.toString() ?? ''),
+          asciiOnly(r['product_tag']?.toString() ?? ''),
+          asciiOnly(formatKarat(r['karat'] as int?, r['cent'] as int?)),
+          asciiOnly(r['current_price_per_karat']?.toString() ?? ''),
+          asciiOnly(r['base_total_amount']?.toString() ?? ''),
+        ];
+      } else {
+        final dateStr = r['rejection_date'] != null ? AppDateFormatter.formatDateOnly(r['rejection_date']) : '';
+        return [
+          asciiOnly(r['stock_category']?.toString() ?? ''),
+          asciiOnly(r['stock_type']?.toString() ?? ''),
+          asciiOnly(r['product_tag']?.toString() ?? ''),
+          asciiOnly(formatKarat(r['sold_karat'] as int?, r['sold_cent'] as int?)),
+          asciiOnly(r['sold_price']?.toString() ?? ''),
+          asciiOnly(formatKarat(r['remaining_karat'] as int?, r['remaining_cent'] as int?)),
+          asciiOnly(r['buyer']?.toString() ?? ''),
+          asciiOnly(dateStr),
+        ];
+      }
+    }).toList();
+
+    final isStock = reportType == 'STOCK';
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.symmetric(horizontal: 20, vertical: 20),
+        footer: (pw.Context context) {
+          return pw.Container(
+            alignment: pw.Alignment.centerRight,
+            margin: const pw.EdgeInsets.only(top: 6),
+            child: pw.Text(
+              'Page ${context.pageNumber} of ${context.pagesCount}',
+              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey700),
+            ),
+          );
+        },
+        build: (pw.Context context) {
+          return [
+            // Company Header — first page only
+            pw.Container(
+              margin: const pw.EdgeInsets.only(bottom: 6),
+              child: pw.Column(
+                crossAxisAlignment: pw.CrossAxisAlignment.start,
+                children: [
+                  pw.Row(
+                    mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: pw.CrossAxisAlignment.start,
+                    children: [
+                      pw.Expanded(
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              'DDC DIAMONDS   |   CD STAR   |   SP IMPEX',
+                              style: pw.TextStyle(
+                                fontSize: 13,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
+                            pw.SizedBox(height: 3),
+                            pw.Text(
+                              reportTitle,
+                              style: pw.TextStyle(
+                                fontSize: 11,
+                                fontWeight: pw.FontWeight.bold,
+                                color: PdfColors.black,
+                              ),
+                            ),
+                            pw.SizedBox(height: 3),
+                            pw.Text(
+                              asciiOnly('Filters: Category: $selectedCategory | Type: ${selectedCategory == 'EXTRA' ? 'N/A' : selectedStockType} | Product: $selectedProduct'),
+                              style: const pw.TextStyle(fontSize: 8, color: PdfColors.black),
+                            ),
+                            pw.SizedBox(height: 2),
+                            pw.Text(
+                              'Generated: $generatedDateTime',
+                              style: const pw.TextStyle(fontSize: 7.5, color: PdfColors.grey700),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (logoImage != null)
+                        pw.Container(
+                          height: 36,
+                          width: 70,
+                          alignment: pw.Alignment.topRight,
+                          child: pw.Image(logoImage, fit: pw.BoxFit.contain),
+                        ),
+                    ],
+                  ),
+                  pw.SizedBox(height: 5),
+                  pw.Divider(thickness: 0.5, color: PdfColors.grey500),
+                ],
+              ),
+            ),
+
+            // Compact records table
+            pw.TableHelper.fromTextArray(
+              headers: tableHeaders,
+              data: tableData,
+              columnWidths: isStock
+                  ? const {
+                      0: pw.FlexColumnWidth(1.2),
+                      1: pw.FlexColumnWidth(0.8),
+                      2: pw.FlexColumnWidth(1.8),
+                      3: pw.FlexColumnWidth(1.2),
+                      4: pw.FlexColumnWidth(1.3),
+                      5: pw.FlexColumnWidth(1.5),
+                    }
+                  : const {
+                      0: pw.FlexColumnWidth(1.0),
+                      1: pw.FlexColumnWidth(0.6),
+                      2: pw.FlexColumnWidth(1.4),
+                      3: pw.FlexColumnWidth(1.1),
+                      4: pw.FlexColumnWidth(1.1),
+                      5: pw.FlexColumnWidth(1.1),
+                      6: pw.FlexColumnWidth(1.4),
+                      7: pw.FlexColumnWidth(1.1),
+                    },
+              cellAlignments: isStock
+                  ? const {
+                      0: pw.Alignment.centerLeft,
+                      1: pw.Alignment.center,
+                      2: pw.Alignment.centerLeft,
+                      3: pw.Alignment.centerRight,
+                      4: pw.Alignment.centerRight,
+                      5: pw.Alignment.centerRight,
+                    }
+                  : const {
+                      0: pw.Alignment.centerLeft,
+                      1: pw.Alignment.center,
+                      2: pw.Alignment.centerLeft,
+                      3: pw.Alignment.centerRight,
+                      4: pw.Alignment.centerRight,
+                      5: pw.Alignment.centerRight,
+                      6: pw.Alignment.centerLeft,
+                      7: pw.Alignment.center,
+                    },
+              headerAlignments: isStock
+                  ? const {
+                      0: pw.Alignment.centerLeft,
+                      1: pw.Alignment.center,
+                      2: pw.Alignment.centerLeft,
+                      3: pw.Alignment.centerRight,
+                      4: pw.Alignment.centerRight,
+                      5: pw.Alignment.centerRight,
+                    }
+                  : const {
+                      0: pw.Alignment.centerLeft,
+                      1: pw.Alignment.center,
+                      2: pw.Alignment.centerLeft,
+                      3: pw.Alignment.centerRight,
+                      4: pw.Alignment.centerRight,
+                      5: pw.Alignment.centerRight,
+                      6: pw.Alignment.centerLeft,
+                      7: pw.Alignment.center,
+                    },
+              border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+              headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black),
+              headerDecoration: const pw.BoxDecoration(color: PdfColors.grey200),
+              headerPadding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
+              cellStyle: const pw.TextStyle(fontSize: 7.5, color: PdfColors.black),
+              cellPadding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+            ),
+
+            // Compact Report Totals section immediately following table
+            if (summary != null) ...[
+              pw.SizedBox(height: 6),
+              pw.Container(
+                width: double.infinity,
+                padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: pw.BoxDecoration(
+                  color: PdfColors.grey100,
+                  border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
+                ),
+                child: pw.Row(
+                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+                  children: [
+                    pw.Text('REPORT TOTALS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                    pw.Text('Records: ${summary['total_records'] ?? 0}', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                    if (isStock) ...[
+                      pw.Text('Total Karat: ${summary['total_karat'] ?? 0} KT', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                      pw.Text(asciiOnly('Total Value: Rs ${summary['total_value'] ?? 0}'), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                    ] else ...[
+                      pw.Text('Total Sold: ${summary['total_sold_karat'] ?? 0} KT', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                      pw.Text(asciiOnly('Total Sold Value: Rs ${summary['total_sold_value'] ?? 0}'), style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 8, color: PdfColors.black)),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ];
+        },
+      ),
+    );
+
+    return pdf;
+  }
+
   @override
   State<ReportsScreen> createState() => _ReportsScreenState();
 }
@@ -161,10 +393,7 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
     }
   }
 
-  String _formatKarat(int? karat, int? cent) {
-    if (karat == null || cent == null) return '-';
-    return '$karat.${cent.toString().padLeft(2, '0')} KT';
-  }
+  String _formatKarat(int? karat, int? cent) => ReportsScreen.formatKarat(karat, cent);
   
   double? _parseKarat(int? k, int? c) {
     if (k == null || c == null) return null;
@@ -340,12 +569,6 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
     }
     
     try {
-      String asciiOnly(String input) {
-        return input.replaceAll(RegExp(r'[^\x00-\x7F]'), '');
-      }
-      
-      final pdf = pw.Document();
-      
       // Load logo
       pw.MemoryImage? logoImage;
       try {
@@ -355,122 +578,14 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
         debugPrint("Could not load logo: $e");
       }
       
-      final reportTitle = _reportType == 'STOCK' ? 'STOCK REPORT' : 'REJECTION REPORT';
-      
-      pdf.addPage(
-        pw.MultiPage(
-          pageFormat: PdfPageFormat.a4.landscape,
-          margin: const pw.EdgeInsets.all(24),
-          header: (pw.Context context) {
-            return pw.Column(
-              crossAxisAlignment: pw.CrossAxisAlignment.start,
-              children: [
-                pw.Row(
-                  mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Column(
-                      crossAxisAlignment: pw.CrossAxisAlignment.start,
-                      children: [
-                        pw.Text('DDC DIAMONDS', style: pw.TextStyle(fontSize: 20, fontWeight: pw.FontWeight.bold, color: PdfColors.amber800)),
-                        pw.Text(reportTitle, style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-                        pw.SizedBox(height: 8),
-                        pw.Text(asciiOnly('Filters - Category: $_selectedCategory | Type: ${_selectedCategory == 'EXTRA' ? 'N/A' : _selectedStockType} | Product: $_selectedProduct')),
-                      ]
-                    ),
-                    if (logoImage != null)
-                      pw.Container(
-                        height: 50,
-                        child: pw.Image(logoImage),
-                      )
-                  ]
-                ),
-                pw.SizedBox(height: 16),
-              ]
-            );
-          },
-          footer: (pw.Context context) {
-            final now = AppDateFormatter.formatDateTime(DateTime.now());
-            return pw.Container(
-              alignment: pw.Alignment.centerRight,
-              margin: const pw.EdgeInsets.only(top: 10),
-              child: pw.Text('Generated At: $now  |  Page ${context.pageNumber} of ${context.pagesCount}', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey)),
-            );
-          },
-          build: (pw.Context context) {
-            // STOCK report: no STOCK TAG, no VERSION, no STATUS
-            final tableHeaders = _reportType == 'STOCK'
-                ? ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'KARAT', 'PRICE/KT', 'FINAL TOTAL']
-                : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'REMAINING', 'BUYER', 'DATE'];
-            
-            final tableData = _records.map((r) {
-              if (_reportType == 'STOCK') {
-                return [
-                  asciiOnly(r['stock_category'] ?? ''),
-                  asciiOnly(r['stock_type'] ?? ''),
-                  asciiOnly(r['product_tag'] ?? ''),
-                  asciiOnly(_formatKarat(r['karat'], r['cent'])),
-                  asciiOnly(r['current_price_per_karat']?.toString() ?? ''),
-                  asciiOnly(r['base_total_amount']?.toString() ?? ''),
-                ];
-              } else {
-                final dateStr = r['rejection_date'] != null ? AppDateFormatter.formatDateOnly(r['rejection_date']) : '';
-                return [
-                  asciiOnly(r['stock_category'] ?? ''),
-                  asciiOnly(r['stock_type'] ?? ''),
-                  asciiOnly(r['product_tag'] ?? ''),
-                  asciiOnly(_formatKarat(r['sold_karat'], r['sold_cent'])),
-                  asciiOnly(r['sold_price']?.toString() ?? ''),
-                  asciiOnly(_formatKarat(r['remaining_karat'], r['remaining_cent'])),
-                  asciiOnly(r['buyer'] ?? ''),
-                  asciiOnly(dateStr),
-                ];
-              }
-            }).toList();
-
-            return [
-              pw.TableHelper.fromTextArray(
-                headers: tableHeaders,
-                data: tableData,
-                border: pw.TableBorder.all(color: PdfColors.grey300),
-                headerStyle: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 9, color: PdfColors.white),
-                headerDecoration: const pw.BoxDecoration(color: PdfColors.amber800),
-                cellStyle: const pw.TextStyle(fontSize: 9),
-                cellAlignment: pw.Alignment.centerLeft,
-              ),
-              pw.SizedBox(height: 20),
-              
-              // Final Totals section
-              if (_summary != null)
-                pw.Container(
-                  width: double.infinity,
-                  padding: const pw.EdgeInsets.all(12),
-                  decoration: pw.BoxDecoration(
-                    color: PdfColors.grey100,
-                    border: pw.Border.all(color: PdfColors.grey400)
-                  ),
-                  child: pw.Column(
-                    crossAxisAlignment: pw.CrossAxisAlignment.start,
-                    children: [
-                      pw.Text('REPORT TOTALS', style: pw.TextStyle(fontWeight: pw.FontWeight.bold, fontSize: 12)),
-                      pw.SizedBox(height: 8),
-                      pw.Text('TOTAL RECORDS: ${_summary!['total_records']}', style: const pw.TextStyle(fontSize: 10)),
-                      pw.SizedBox(height: 4),
-                      if (_reportType == 'STOCK') ...[
-                        pw.Text('TOTAL KARAT: ${_summary!['total_karat']} KT', style: const pw.TextStyle(fontSize: 10)),
-                        pw.SizedBox(height: 4),
-                        pw.Text('TOTAL VALUE: Rs ${_summary!['total_value']}', style: const pw.TextStyle(fontSize: 10)),
-                      ] else ...[
-                        pw.Text('TOTAL SOLD: ${_summary!['total_sold_karat']} KT', style: const pw.TextStyle(fontSize: 10)),
-                        pw.SizedBox(height: 4),
-                        pw.Text('TOTAL SOLD VALUE: Rs ${_summary!['total_sold_value']}', style: const pw.TextStyle(fontSize: 10)),
-                      ]
-                    ]
-                  )
-                )
-            ];
-          },
-        )
+      final pdf = ReportsScreen.buildReportPdf(
+        reportType: _reportType,
+        selectedCategory: _selectedCategory,
+        selectedStockType: _selectedStockType,
+        selectedProduct: _selectedProduct,
+        records: _records,
+        summary: _summary,
+        logoImage: logoImage,
       );
 
       final bytes = await pdf.save();
