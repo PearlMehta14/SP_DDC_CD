@@ -21,6 +21,26 @@ class ReportsScreen extends StatefulWidget {
     return '$karat.${cent.toString().padLeft(2, '0')} KT';
   }
 
+  static double? parseKarat(dynamic karat, dynamic cent) {
+    final k = karat is int ? karat : int.tryParse(karat?.toString() ?? '');
+    final c = cent is int ? cent : int.tryParse(cent?.toString() ?? '');
+    if (k == null || c == null) return null;
+    return k.toDouble() + c.toDouble() / 100.0;
+  }
+
+  static double? computeRejectionTotalPrize(Map<dynamic, dynamic> r) {
+    final soldWeight = parseKarat(r['sold_karat'], r['sold_cent']);
+    final soldPrice = double.tryParse(r['sold_price']?.toString() ?? '');
+    if (soldWeight != null && soldPrice != null) {
+      return soldWeight * soldPrice;
+    }
+    final existing = r['total_price'];
+    if (existing != null && existing.toString().trim().isNotEmpty) {
+      return double.tryParse(existing.toString());
+    }
+    return null;
+  }
+
   static pw.Document buildReportPdf({
     required String reportType,
     required String selectedCategory,
@@ -41,7 +61,7 @@ class ReportsScreen extends StatefulWidget {
 
     final tableHeaders = reportType == 'STOCK'
         ? ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'KARAT', 'PRICE/KT', 'FINAL TOTAL']
-        : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'REMAINING', 'BUYER', 'DATE'];
+        : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'TOTAL PRIZE', 'BUYER', 'DATE'];
 
     final tableData = records.map((r) {
       if (reportType == 'STOCK') {
@@ -55,13 +75,14 @@ class ReportsScreen extends StatefulWidget {
         ];
       } else {
         final dateStr = r['rejection_date'] != null ? AppDateFormatter.formatDateOnly(r['rejection_date']) : '';
+        final totalPrize = computeRejectionTotalPrize(r as Map<dynamic, dynamic>);
         return [
           asciiOnly(r['stock_category']?.toString() ?? ''),
           asciiOnly(r['stock_type']?.toString() ?? ''),
           asciiOnly(r['product_tag']?.toString() ?? ''),
           asciiOnly(formatKarat(r['sold_karat'] as int?, r['sold_cent'] as int?)),
           asciiOnly(r['sold_price']?.toString() ?? ''),
-          asciiOnly(formatKarat(r['remaining_karat'] as int?, r['remaining_cent'] as int?)),
+          asciiOnly(totalPrize != null ? totalPrize.toStringAsFixed(2) : ''),
           asciiOnly(r['buyer']?.toString() ?? ''),
           asciiOnly(dateStr),
         ];
@@ -395,10 +416,7 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
 
   String _formatKarat(int? karat, int? cent) => ReportsScreen.formatKarat(karat, cent);
   
-  double? _parseKarat(int? k, int? c) {
-    if (k == null || c == null) return null;
-    return k.toDouble() + c.toDouble() / 100.0;
-  }
+  double? _parseKarat(dynamic k, dynamic c) => ReportsScreen.parseKarat(k, c);
   
   String _getFileName(String ext) {
     final prefix = _reportType == 'STOCK' ? 'DDC_Stock_Report' : 'DDC_Rejection_Report';
@@ -430,7 +448,7 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
       // REJECTION report: 8 columns
       final List<String> headers = _reportType == 'STOCK' 
           ? ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'KARAT', 'PRICE/KT', 'FINAL TOTAL']
-          : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'REMAINING STOCK', 'BUYER', 'DATE'];
+          : ['CATEGORY', 'TYPE', 'PRODUCT TAG', 'SOLD', 'SOLD PRICE', 'TOTAL PRIZE', 'BUYER', 'DATE'];
           
       sheet.appendRow(headers.map((e) => TextCellValue(e)).toList());
       
@@ -438,10 +456,12 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: i, rowIndex: 0)).cellStyle = headerStyle;
       }
       
-      // Running totals for STOCK report total row
+      // Running totals for STOCK and REJECTION report total rows
       double totalKarat = 0;
       double totalPrice = 0;
       double totalFinal = 0;
+      double totalSoldKarat = 0;
+      double totalRejectionPrize = 0;
 
       for (int rowIndex = 0; rowIndex < _records.length; rowIndex++) {
         final r = _records[rowIndex];
@@ -506,6 +526,7 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
           if (soldVal != null) {
             cellSold.value = DoubleCellValue(soldVal);
             cellSold.cellStyle = karatStyle;
+            totalSoldKarat += soldVal;
           }
           
           final soldPrice = r['sold_price'];
@@ -513,11 +534,12 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
             sheet.cell(CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: actualRow)).value = DoubleCellValue(double.tryParse(soldPrice.toString()) ?? 0.0);
           }
           
-          final remVal = _parseKarat(r['remaining_karat'], r['remaining_cent']);
-          final cellRem = sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: actualRow));
-          if (remVal != null) {
-            cellRem.value = DoubleCellValue(remVal);
-            cellRem.cellStyle = karatStyle;
+          final totalPrizeVal = ReportsScreen.computeRejectionTotalPrize(r as Map<dynamic, dynamic>);
+          final cellTotalPrize = sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: actualRow));
+          if (totalPrizeVal != null) {
+            cellTotalPrize.value = DoubleCellValue(totalPrizeVal);
+            cellTotalPrize.cellStyle = karatStyle;
+            totalRejectionPrize += totalPrizeVal;
           }
           
           sheet.cell(CellIndex.indexByColumnRow(columnIndex: 6, rowIndex: actualRow)).value = TextCellValue(r['buyer'] ?? '');
@@ -529,21 +551,31 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
         }
       }
 
-      // --- TOTAL ROW for STOCK report ---
+      // --- TOTAL ROW ---
+      final totalRowStyle = CellStyle(
+        bold: true,
+        backgroundColorHex: ex.ExcelColor.fromHexString('#F5ECD0'),
+      );
+      final totalRowNumberStyle = CellStyle(
+        bold: true,
+        backgroundColorHex: ex.ExcelColor.fromHexString('#F5ECD0'),
+        numberFormat: numberFormat,
+      );
+      final totalRow = _records.length + 1;
+      sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: totalRow)).value = TextCellValue('TOTAL');
+      sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: totalRow)).cellStyle = totalRowStyle;
       if (_reportType == 'STOCK') {
-        final totalRowStyle = CellStyle(
-          bold: true,
-          backgroundColorHex: ex.ExcelColor.fromHexString('#F5ECD0'),
-        );
-        final totalRow = _records.length + 1;
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: totalRow)).value = TextCellValue('TOTAL');
-        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 0, rowIndex: totalRow)).cellStyle = totalRowStyle;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: totalRow)).value = DoubleCellValue(totalKarat);
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: totalRow)).cellStyle = totalRowStyle;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: totalRow)).value = DoubleCellValue(totalPrice);
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 4, rowIndex: totalRow)).cellStyle = totalRowStyle;
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: totalRow)).value = DoubleCellValue(totalFinal);
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: totalRow)).cellStyle = totalRowStyle;
+      } else {
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: totalRow)).value = DoubleCellValue(totalSoldKarat);
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 3, rowIndex: totalRow)).cellStyle = totalRowNumberStyle;
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: totalRow)).value = DoubleCellValue(totalRejectionPrize);
+        sheet.cell(CellIndex.indexByColumnRow(columnIndex: 5, rowIndex: totalRow)).cellStyle = totalRowNumberStyle;
       }
       
       final bytes = excel.encode();
@@ -837,38 +869,43 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
                                     DataColumn(label: Text('PRODUCT TAG')),
                                     DataColumn(label: Text('SOLD KT')),
                                     DataColumn(label: Text('SOLD PRICE')),
-                                    DataColumn(label: Text('REMAINING')),
+                                    DataColumn(label: Text('TOTAL PRIZE')),
                                     DataColumn(label: Text('BUYER')),
                                     DataColumn(label: Text('DATE')),
                                   ],
-                            rows: _records.map((r) {
-                              if (_reportType == 'STOCK') {
-                                return DataRow(
-                                  cells: [
-                                    DataCell(Text(r['stock_category'] ?? '')),
-                                    DataCell(Text(r['stock_type'] ?? '')),
-                                    DataCell(Text(r['product_tag'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold))),
-                                    DataCell(Text(_formatKarat(r['karat'], r['cent']))),
-                                    DataCell(Text(r['current_price_per_karat'] ?? '')),
-                                    DataCell(Text(r['base_total_amount'] ?? '')),
-                                  ]
-                                );
-                              } else {
-                                final dateStr = r['rejection_date'] != null ? AppDateFormatter.formatDateOnly(r['rejection_date']) : '';
-                                return DataRow(
-                                  cells: [
-                                    DataCell(Text(r['stock_category'] ?? '')),
-                                    DataCell(Text(r['stock_type'] ?? '')),
-                                    DataCell(Text(r['product_tag'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold))),
-                                    DataCell(Text(_formatKarat(r['sold_karat'], r['sold_cent']))),
-                                    DataCell(Text(r['sold_price'] ?? '')),
-                                    DataCell(Text(_formatKarat(r['remaining_karat'], r['remaining_cent']))),
-                                    DataCell(Text(r['buyer'] ?? '')),
-                                    DataCell(Text(dateStr, style: const TextStyle(color: Colors.grey))),
-                                  ]
-                                );
-                              }
-                            }).toList(),
+                            rows: [
+                              ..._records.map((r) {
+                                if (_reportType == 'STOCK') {
+                                  return DataRow(
+                                    cells: [
+                                      DataCell(Text(r['stock_category'] ?? '')),
+                                      DataCell(Text(r['stock_type'] ?? '')),
+                                      DataCell(Text(r['product_tag'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold))),
+                                      DataCell(Text(_formatKarat(r['karat'], r['cent']))),
+                                      DataCell(Text(r['current_price_per_karat'] ?? '')),
+                                      DataCell(Text(r['base_total_amount'] ?? '')),
+                                    ]
+                                  );
+                                } else {
+                                  final dateStr = r['rejection_date'] != null ? AppDateFormatter.formatDateOnly(r['rejection_date']) : '';
+                                  final totalPrizeVal = ReportsScreen.computeRejectionTotalPrize(r as Map<dynamic, dynamic>);
+                                  return DataRow(
+                                    cells: [
+                                      DataCell(Text(r['stock_category'] ?? '')),
+                                      DataCell(Text(r['stock_type'] ?? '')),
+                                      DataCell(Text(r['product_tag'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold))),
+                                      DataCell(Text(_formatKarat(r['sold_karat'], r['sold_cent']))),
+                                      DataCell(Text(r['sold_price'] ?? '')),
+                                      DataCell(Text(totalPrizeVal != null ? totalPrizeVal.toStringAsFixed(2) : '')),
+                                      DataCell(Text(r['buyer'] ?? '')),
+                                      DataCell(Text(dateStr, style: const TextStyle(color: Colors.grey))),
+                                    ]
+                                  );
+                                }
+                              }),
+                              if (_reportType != 'STOCK' && _records.isNotEmpty)
+                                _buildRejectionTotalDataRow(),
+                            ],
                             ),
                           ),
                         );
@@ -882,6 +919,30 @@ class _ReportsScreenState extends State<ReportsScreen> with AutomaticKeepAliveCl
     );
   }
   
+  DataRow _buildRejectionTotalDataRow() {
+    double totalSoldKt = 0;
+    double totalPrize = 0;
+    for (final r in _records) {
+      final soldKt = _parseKarat(r['sold_karat'], r['sold_cent']);
+      if (soldKt != null) totalSoldKt += soldKt;
+      final prize = ReportsScreen.computeRejectionTotalPrize(r as Map<dynamic, dynamic>);
+      if (prize != null) totalPrize += prize;
+    }
+    return DataRow(
+      color: WidgetStateProperty.all(const Color(0xFFF9F9F9)),
+      cells: [
+        const DataCell(Text('TOTAL', style: TextStyle(fontWeight: FontWeight.bold))),
+        const DataCell(Text('')),
+        const DataCell(Text('')),
+        DataCell(Text('${totalSoldKt.toStringAsFixed(2)} KT', style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFC5A059)))),
+        const DataCell(Text('')),
+        DataCell(Text(totalPrize.toStringAsFixed(2), style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFFC5A059)))),
+        const DataCell(Text('')),
+        const DataCell(Text('')),
+      ],
+    );
+  }
+
   Widget _buildSummaryItem(String label, String value) {
     return Column(
       mainAxisSize: MainAxisSize.min,

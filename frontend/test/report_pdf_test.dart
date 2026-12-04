@@ -139,6 +139,25 @@ void main() {
       expect(await outFile.exists(), isTrue);
     });
 
+    test('Compute rejection total prize as sold stock * sold price', () {
+      expect(
+        ReportsScreen.computeRejectionTotalPrize({
+          'sold_karat': 5,
+          'sold_cent': 20,
+          'sold_price': 46000,
+        }),
+        closeTo(239200.0, 0.01),
+      );
+      expect(
+        ReportsScreen.computeRejectionTotalPrize({
+          'sold_karat': 12,
+          'sold_cent': 40,
+          'sold_price': '49000',
+        }),
+        closeTo(607600.0, 0.01),
+      );
+    });
+
     test('Multi-page Stock Report PDF verifies header on first page and pagination', () async {
       // 60 records to force pagination across multiple pages
       final manyRecords = List.generate(60, (index) => {
