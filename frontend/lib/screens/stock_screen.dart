@@ -43,7 +43,7 @@ class _StockScreenState extends State<StockScreen> with AutomaticKeepAliveClient
   bool _hasLoadedOnce = false;
   String? _error;
   String _searchQuery = '';
-  String _selectedStatus = 'ALL';
+  String _selectedStatus = 'AVAILABLE';
   
   String _selectedCategory = 'ALL';
   String _selectedType = 'ALL';

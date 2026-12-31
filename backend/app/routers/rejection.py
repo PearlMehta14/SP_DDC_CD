@@ -7,6 +7,7 @@ import uuid
 from .. import schemas, models, dependencies
 from ..dependencies import get_db
 from ..tz_utils import ist_now
+from .stock import derive_stock_status
 
 router = APIRouter(prefix="/api/v1/rejections", tags=["rejections"])
 
@@ -84,14 +85,15 @@ def create_rejection(
 
     # 4. Update Stock version chain
     stock.is_latest = False
+    db.flush()
     new_stock_id = str(uuid.uuid4())
     
     # Calculate new base total for remaining stock
     remaining_effective_karat = decimal.Decimal(remaining_karat) + decimal.Decimal(remaining_cent) / decimal.Decimal('100')
     new_base_total = original_price * remaining_effective_karat
 
-    # Determine status if fully sold
-    new_status = "SOLD_OUT" if remaining_cents_total == 0 else stock.status
+    # Determine status strictly from remaining quantity
+    new_status = derive_stock_status(remaining_karat, remaining_cent)
 
     new_stock = models.Stock(
         id=new_stock_id,

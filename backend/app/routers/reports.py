@@ -17,7 +17,10 @@ def get_stock_reports(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(dependencies.get_current_user)
 ):
-    query = db.query(models.Stock).filter(models.Stock.is_latest == True)
+    query = db.query(models.Stock).filter(
+        models.Stock.is_latest == True,
+        models.Stock.status == "AVAILABLE",
+    )
     
     if stock_category and stock_category.upper() != "ALL":
         query = query.filter(models.Stock.stock_category == stock_category.upper())

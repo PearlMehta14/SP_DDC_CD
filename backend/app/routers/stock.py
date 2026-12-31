@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from typing import List, Optional
 import decimal
 import uuid
@@ -24,6 +25,12 @@ def _from_decimal(val: Optional[decimal.Decimal]) -> Optional[str]:
         return None
     return str(val)
 
+def derive_stock_status(karat: int, cent: int) -> str:
+    """Derive stock status strictly from non-negative karat/cent quantity."""
+    if karat < 0 or cent < 0 or cent >= 100:
+        raise HTTPException(status_code=400, detail="Invalid karat/cent quantity")
+    return "AVAILABLE" if (karat * 100 + cent) > 0 else "SOLD_OUT"
+
 def calculate_stock_fields(
     price_per_karat: decimal.Decimal,
     karat: decimal.Decimal
@@ -45,47 +52,107 @@ def create_stock(
     price = _to_decimal(stock_in.price_per_karat)
     karat_int = stock_in.karat
     cent_int = stock_in.cent
+    derived_status = derive_stock_status(karat_int, cent_int)
     effective_karat = decimal.Decimal(karat_int) + decimal.Decimal(cent_int) / decimal.Decimal('100')
     calcs = calculate_stock_fields(price, effective_karat)
     now = ist_now()
 
     # --- UPSERT LOGIC ---
-    # Check for an existing AVAILABLE, is_latest record with the same natural key
-    existing_query = (
-        db.query(models.Stock)
-        .filter(
-            models.Stock.is_latest == True,
-            models.Stock.status == "AVAILABLE",
-            models.Stock.product_tag == stock_in.product_tag,
-            models.Stock.stock_category == stock_in.stock_category,
+    # Check for an existing is_latest record with the same natural key (AVAILABLE or SOLD_OUT)
+    def _find_latest_stock():
+        normalized_type = stock_in.stock_type or ""
+        return (
+            db.query(models.Stock)
+            .filter(
+                models.Stock.is_latest == True,
+                models.Stock.product_tag == stock_in.product_tag,
+                models.Stock.stock_category == stock_in.stock_category,
+                func.coalesce(models.Stock.stock_type, "") == normalized_type,
+            )
+            .with_for_update()
+            .first()
         )
-    )
-    if stock_in.stock_type:
-        existing_query = existing_query.filter(models.Stock.stock_type == stock_in.stock_type)
-    else:
-        existing_query = existing_query.filter(models.Stock.stock_type == None)
 
-    existing = existing_query.first()
-
-    if existing is not None:
-        # UPDATE the existing record in-place
-        old_karat = existing.karat
-        old_cent = existing.cent
-        existing.karat = karat_int
-        existing.cent = cent_int
-        existing.current_price_per_karat = price
-        existing.base_total_amount = calcs['base_total_amount']
-        existing.final_price_per_karat = calcs['final_price_per_karat']
-
+    def _apply_upsert(existing_stock: models.Stock) -> schemas.StockResponse:
+        old_karat = existing_stock.karat
+        old_cent = existing_stock.cent
         old_cents_total = old_karat * 100 + old_cent
         new_cents_total = karat_int * 100 + cent_int
         diff = new_cents_total - old_cents_total
         movement_type = 'ADDED' if diff >= 0 else 'REMOVED'
         change_cents_total = abs(diff)
 
+        if existing_stock.status != derived_status:
+            if existing_stock.status != "AVAILABLE" and derived_status == "SOLD_OUT":
+                return _build_response(existing_stock)
+
+            # Transition between AVAILABLE and SOLD_OUT as a new version on the same stock_tag
+            # so historical snapshots remain intact.
+            existing_stock.is_latest = False
+            db.flush()
+
+            restored_id = str(uuid.uuid4())
+            transition_reason = (
+                "Stock restored from SOLD_OUT"
+                if derived_status == "AVAILABLE"
+                else "Stock marked SOLD_OUT (upsert)"
+            )
+            restored_stock = models.Stock(
+                id=restored_id,
+                stock_tag=existing_stock.stock_tag,
+                version_no=existing_stock.version_no + 1,
+                is_latest=True,
+                updated_from_id=existing_stock.id,
+                stock_category=existing_stock.stock_category,
+                stock_type=existing_stock.stock_type,
+                product_tag=existing_stock.product_tag,
+                vvs_white=stock_in.vvs_white if stock_in.vvs_white is not None else existing_stock.vvs_white,
+                hawai_vvs=stock_in.hawai_vvs if stock_in.hawai_vvs is not None else existing_stock.hawai_vvs,
+                quality_cat_1=stock_in.quality_cat_1 if stock_in.quality_cat_1 is not None else existing_stock.quality_cat_1,
+                quality_cat_2=stock_in.quality_cat_2 if stock_in.quality_cat_2 is not None else existing_stock.quality_cat_2,
+                quality_cat_3=stock_in.quality_cat_3 if stock_in.quality_cat_3 is not None else existing_stock.quality_cat_3,
+                karat=karat_int,
+                cent=cent_int,
+                current_price_per_karat=price,
+                base_total_amount=calcs['base_total_amount'],
+                final_price_per_karat=calcs['final_price_per_karat'],
+                status=derived_status,
+                stock_date=existing_stock.stock_date,
+                display_order=existing_stock.display_order,
+                created_by=current_user.id,
+            )
+            db.add(restored_stock)
+            movement = models.StockKaratMovement(
+                id=str(uuid.uuid4()),
+                stock_id=restored_id,
+                previous_karat=old_karat,
+                previous_cent=old_cent,
+                change_karat=change_cents_total // 100,
+                change_cent=change_cents_total % 100,
+                new_karat=karat_int,
+                new_cent=cent_int,
+                movement_type=movement_type,
+                applicable_price_per_karat=calcs['final_price_per_karat'] or decimal.Decimal('0'),
+                reason=transition_reason,
+                changed_by=current_user.id,
+                changed_at=now,
+            )
+            db.add(movement)
+            db.commit()
+            db.refresh(restored_stock)
+            return _build_response(restored_stock)
+
+        # Existing stock with matching status: update in-place
+        existing_stock.karat = karat_int
+        existing_stock.cent = cent_int
+        existing_stock.current_price_per_karat = price
+        existing_stock.base_total_amount = calcs['base_total_amount']
+        existing_stock.final_price_per_karat = calcs['final_price_per_karat']
+        existing_stock.status = derived_status
+
         movement = models.StockKaratMovement(
             id=str(uuid.uuid4()),
-            stock_id=existing.id,
+            stock_id=existing_stock.id,
             previous_karat=old_karat,
             previous_cent=old_cent,
             change_karat=change_cents_total // 100,
@@ -100,8 +167,12 @@ def create_stock(
         )
         db.add(movement)
         db.commit()
-        db.refresh(existing)
-        return _build_response(existing)
+        db.refresh(existing_stock)
+        return _build_response(existing_stock)
+
+    existing = _find_latest_stock()
+    if existing is not None:
+        return _apply_upsert(existing)
 
     # --- CREATE NEW ---
     stock_id = str(uuid.uuid4())
@@ -124,7 +195,7 @@ def create_stock(
         current_price_per_karat=price,
         base_total_amount=calcs['base_total_amount'],
         final_price_per_karat=calcs['final_price_per_karat'],
-        status="AVAILABLE",
+        status=derived_status,
         stock_date=now,
         created_by=current_user.id
     )
@@ -148,7 +219,15 @@ def create_stock(
     )
     db.add(movement)
     
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = _find_latest_stock()
+        if existing is not None:
+            return _apply_upsert(existing)
+        raise HTTPException(status_code=409, detail="Concurrent duplicate stock entry detected")
+
     db.refresh(new_stock)
     
     return _build_response(new_stock)
@@ -292,7 +371,12 @@ def create_stock_version(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(dependencies.get_current_user)
 ):
-    old_stock = db.query(models.Stock).filter(models.Stock.id == stock_id, models.Stock.is_latest == True).first()
+    old_stock = (
+        db.query(models.Stock)
+        .filter(models.Stock.id == stock_id, models.Stock.is_latest == True)
+        .with_for_update()
+        .first()
+    )
     if not old_stock:
         raise HTTPException(status_code=404, detail="Current stock version not found")
         
@@ -313,9 +397,11 @@ def create_stock_version(
         
     new_karat = new_cents_total // 100
     new_cent = new_cents_total % 100
+    new_status = derive_stock_status(new_karat, new_cent)
     
-    # Mark old stock as not latest
+    # Mark old stock as not latest and flush before inserting the new latest version
     old_stock.is_latest = False
+    db.flush()
     
     new_stock_id = str(uuid.uuid4())
     effective_karat = decimal.Decimal(new_karat) + decimal.Decimal(new_cent) / decimal.Decimal('100')
@@ -344,7 +430,7 @@ def create_stock_version(
         current_price_per_karat=old_stock.current_price_per_karat if new_cents_total > 0 else decimal.Decimal('0'),
         base_total_amount=calcs['base_total_amount'],
         final_price_per_karat=old_stock.final_price_per_karat if new_cents_total > 0 else decimal.Decimal('0'),
-        status=old_stock.status,
+        status=new_status,
         stock_date=old_stock.stock_date,
         created_by=current_user.id
     )
@@ -430,9 +516,14 @@ def update_stock_karat(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(dependencies.get_current_user)
 ):
-    stock = db.query(models.Stock).filter(models.Stock.id == stock_id).first()
+    stock = (
+        db.query(models.Stock)
+        .filter(models.Stock.id == stock_id, models.Stock.is_latest == True)
+        .with_for_update()
+        .first()
+    )
     if not stock:
-        raise HTTPException(status_code=404, detail="Stock not found")
+        raise HTTPException(status_code=404, detail="Current stock version not found")
         
     old_karat = stock.karat
     old_cent = stock.cent
@@ -464,10 +555,12 @@ def update_stock_karat(
         
     new_karat = new_cents_total // 100
     new_cent = new_cents_total % 100
+    new_status = derive_stock_status(new_karat, new_cent)
     
-    # Update current karat and cent
+    # Update current karat, cent, and derived status
     stock.karat = new_karat
     stock.cent = new_cent
+    stock.status = derive_stock_status(new_karat, new_cent)
     
     effective_karat = decimal.Decimal(new_karat) + decimal.Decimal(new_cent) / decimal.Decimal('100')
     
@@ -508,9 +601,14 @@ def update_stock_price(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(dependencies.get_current_user)
 ):
-    stock = db.query(models.Stock).filter(models.Stock.id == stock_id).first()
+    stock = (
+        db.query(models.Stock)
+        .filter(models.Stock.id == stock_id, models.Stock.is_latest == True)
+        .with_for_update()
+        .first()
+    )
     if not stock:
-        raise HTTPException(status_code=404, detail="Stock not found")
+        raise HTTPException(status_code=404, detail="Current stock version not found")
         
     old_price = stock.current_price_per_karat
     new_price = _to_decimal(update_in.new_price_per_karat)
@@ -597,9 +695,14 @@ def delete_stock(
     current_user: models.User = Depends(dependencies.get_current_user)
 ):
     # Find the stock to get its stock_tag (version chain identifier)
-    stock = db.query(models.Stock).filter(models.Stock.id == stock_id).first()
+    stock = (
+        db.query(models.Stock)
+        .filter(models.Stock.id == stock_id, models.Stock.is_latest == True)
+        .with_for_update()
+        .first()
+    )
     if not stock:
-        raise HTTPException(status_code=404, detail="Stock not found")
+        raise HTTPException(status_code=404, detail="Current stock version not found")
         
     stock_tag = stock.stock_tag
     

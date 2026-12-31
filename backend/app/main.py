@@ -37,6 +37,26 @@ def startup_event():
             conn.execute(text("ALTER TABLE stocks ADD COLUMN IF NOT EXISTS display_order INTEGER DEFAULT 0 NOT NULL"))
         except Exception:
             pass
+        try:
+            conn.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_stocks_latest_natural_key "
+                "ON stocks (stock_category, COALESCE(stock_type, ''), product_tag) "
+                "WHERE is_latest = true"
+            ))
+        except Exception:
+            pass
+        try:
+            exists = conn.execute(text(
+                "SELECT 1 FROM pg_constraint WHERE conname = 'chk_stocks_quantity_status'"
+            )).scalar()
+            if not exists:
+                conn.execute(text(
+                    "ALTER TABLE stocks ADD CONSTRAINT chk_stocks_quantity_status "
+                    "CHECK (((karat * 100 + cent) > 0 AND status = 'AVAILABLE') "
+                    "OR ((karat * 100 + cent) = 0 AND status = 'SOLD_OUT'))"
+                ))
+        except Exception:
+            pass
 
     db = SessionLocal()
     try:
